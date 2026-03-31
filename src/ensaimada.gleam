@@ -2,9 +2,9 @@
 /// for reordering items in a list. Supports both mouse/desktop and touch/mobile interactions.
 ///
 /// ## Features
-/// 
+///
 /// - **Desktop Support**: Full HTML5 drag and drop API support
-/// - **Mobile Support**: Touch events for drag and drop on mobile devices
+/// - **Mobile Support**: Touch events are automatically translated to drag messages
 /// - **Customizable**: Configurable CSS classes for styling
 /// - **Framework Agnostic**: No built-in CSS framework dependencies
 /// - **Type Safe**: Fully typed with Gleam's type system
@@ -13,12 +13,12 @@
 ///
 /// ```gleam
 /// import ensaimada
-/// 
+///
 /// let config = ensaimada.default_config(
 ///   fn(from, to) { MyReorderMsg(from, to) },
 ///   "my-sortable-container"
 /// )
-/// 
+///
 /// ensaimada.container(
 ///   config,
 ///   drag_state,
@@ -62,17 +62,10 @@ pub type Config(msg) {
 /// Represents the current drag state of the sortable container.
 ///
 /// - `NoDrag`: No drag operation in progress
-/// - `Dragging`: Desktop drag in progress with source container, index, and optional target
-/// - `TouchDragging`: Mobile touch drag in progress with source container, index, and optional target
+/// - `Dragging`: Drag in progress with source container, index, and optional target
 pub type DragState {
   NoDrag
   Dragging(
-    source_container: String,
-    source_index: Int,
-    over_container: Option(String),
-    over_index: Option(Int),
-  )
-  TouchDragging(
     source_container: String,
     source_index: Int,
     over_container: Option(String),
@@ -95,7 +88,7 @@ pub type ReorderAction {
 
 /// A wrapper for items in a sortable list. The type is opaque to ensure
 /// proper encapsulation of the item data and metadata.
-/// 
+///
 /// Use `ensaimada.item()` to create instances and accessor functions
 /// to retrieve data.
 pub opaque type Item(a) {
@@ -103,23 +96,23 @@ pub opaque type Item(a) {
 }
 
 /// Creates a default sortable configuration with standard CSS classes.
-/// 
+///
 /// ## Arguments
-/// 
+///
 /// - `on_reorder`: Function called when items are reordered, receives (from_index, to_index)
 /// - `container_id`: HTML id for the sortable container element
-/// 
+///
 /// ## Returns
-/// 
+///
 /// A `Config` with default CSS classes:
 /// - Container: "sortable-container"
-/// - Item: "sortable-item"  
+/// - Item: "sortable-item"
 /// - Dragging: "sortable-dragging"
 /// - Drag over: "sortable-drag-over"
 /// - Ghost: "sortable-ghost"
-/// 
+///
 /// ## Example
-/// 
+///
 /// ```gleam
 /// let config = ensaimada.default_config(
 ///   fn(from, to) { ReorderImages(from, to) },
@@ -143,21 +136,24 @@ pub fn default_config(
 }
 
 /// Creates a sortable container element that handles drag and drop interactions.
-/// 
+///
+/// On touch devices, touch events are automatically mapped to the same drag
+/// messages so a single code path handles both desktop and mobile interactions.
+///
 /// ## Arguments
-/// 
+///
 /// - `config`: Configuration for the sortable container
 /// - `drag_state`: Current drag state (should be managed in your application state)
 /// - `items`: List of sortable items to render
 /// - `render_item`: Function to render individual items, receives (item, index, drag_state)
-/// 
+///
 /// ## Returns
 ///
 /// A Lustre `Element` that handles drag and drop events and renders the sortable items.
 /// The element emits `Msg` events that should be handled in your update function.
-/// 
+///
 /// ## Example
-/// 
+///
 /// ```gleam
 /// ensaimada.container(
 ///   config,
@@ -177,7 +173,6 @@ pub fn container(
   let container_classes = case drag_state {
     NoDrag -> config.container_class
     Dragging(_, _, _, _) -> config.container_class <> " sortable-active"
-    TouchDragging(_, _, _, _) -> config.container_class <> " sortable-active"
   }
 
   html.div(
@@ -205,22 +200,11 @@ fn render_sortable_item(
   let is_dragging = case drag_state {
     Dragging(source_container, source_index, _, _) ->
       source_container == config.container_id && source_index == index
-    TouchDragging(source_container, source_index, _, _) ->
-      source_container == config.container_id && source_index == index
     NoDrag -> False
   }
 
   let is_drag_over = case drag_state {
     Dragging(
-      source_container,
-      source_index,
-      Some(over_container),
-      Some(over_index),
-    ) ->
-      over_container == config.container_id
-      && over_index == index
-      && { source_container != config.container_id || source_index != index }
-    TouchDragging(
       source_container,
       source_index,
       Some(over_container),
@@ -253,7 +237,9 @@ fn render_sortable_item(
         True -> "grabbing"
         False -> "grab"
       }),
-      attribute.style("touch-action", "manipulation"),
+      // touch-action: none tells the browser not to handle touch gestures,
+      // allowing our touchmove handler to track the finger position
+      attribute.style("touch-action", "none"),
       attribute.style("-webkit-user-select", "none"),
       attribute.style("user-select", "none"),
       attribute.style("opacity", case is_dragging {
@@ -278,11 +264,14 @@ fn render_sortable_item(
       event.on("drop", drop_decoder(config.container_id, index))
         |> event.prevent_default,
       event.on("dragend", drag_end_decoder()) |> event.prevent_default,
-      // Touch events for mobile support
-      event.on("touchstart", touch_start_decoder(config.container_id, index)),
+      // Touch events — mapped to the same messages as drag events
+      event.on(
+        "touchstart",
+        drag_start_decoder(config.container_id, index),
+      )
+        |> event.prevent_default,
       event.on("touchmove", touch_move_decoder()) |> event.prevent_default,
-      event.on("touchend", touch_end_decoder()),
-      event.on("touchenter", touch_enter_decoder(config.container_id, index)),
+      event.on("touchend", drag_end_decoder()),
     ],
     [element.map(render_item(item, index, drag_state), UserMsg)],
   )
@@ -297,28 +286,24 @@ pub type Msg(msg) {
   DragLeave
   Drop(container_id: String, index: Int)
   DragEnd
-  TouchStart(container_id: String, index: Int)
-  TouchMove
-  TouchEnd
-  TouchEnter(container_id: String, index: Int)
   UserMsg(msg)
 }
 
 /// Reorders a list by moving an item from one index to another.
-/// 
+///
 /// ## Arguments
-/// 
+///
 /// - `items`: The list to reorder
 /// - `from_index`: The current index of the item to move
 /// - `to_index`: The new index where the item should be placed
-/// 
+///
 /// ## Returns
-/// 
+///
 /// A new list with the item moved to the new position. If indices are invalid
 /// or the same, returns the original list unchanged.
-/// 
+///
 /// ## Example
-/// 
+///
 /// ```gleam
 /// let items = [1, 2, 3, 4, 5]
 /// let reordered = ensaimada.reorder(items, 1, 3)
@@ -351,7 +336,7 @@ pub fn reorder(items: List(a), from_index: Int, to_index: Int) -> List(a) {
 }
 
 /// Creates a new sortable item with the given id and data.
-/// 
+///
 /// ```gleam
 /// let item = ensaimada.item("image-1", my_image_data)
 /// ```
@@ -360,17 +345,17 @@ pub fn item(id: String, data: a) -> Item(a) {
 }
 
 /// Extracts the data from a sortable item.
-/// 
+///
 /// ## Arguments
-/// 
+///
 /// - `item`: The sortable item to extract data from
-/// 
+///
 /// ## Returns
-/// 
+///
 /// The original data that was stored in the item.
-/// 
+///
 /// ## Example
-/// 
+///
 /// ```gleam
 /// let data = ensaimada.item_data(item)
 /// ```
@@ -379,17 +364,17 @@ pub fn item_data(item: Item(a)) -> a {
 }
 
 /// Gets the unique identifier of a sortable item.
-/// 
+///
 /// ## Arguments
-/// 
+///
 /// - `item`: The sortable item to get the id from
-/// 
+///
 /// ## Returns
-/// 
+///
 /// The string id that was assigned to the item.
-/// 
+///
 /// ## Example
-/// 
+///
 /// ```gleam
 /// let id = ensaimada.item_id(item)
 /// ```
@@ -428,28 +413,22 @@ fn drag_end_decoder() -> decode.Decoder(Msg(msg)) {
   decode.success(DragEnd)
 }
 
-// Touch event decoders for mobile support
-fn touch_start_decoder(
-  container_id: String,
-  index: Int,
-) -> decode.Decoder(Msg(msg)) {
-  decode.success(TouchStart(container_id, index))
-}
-
+// Touch move decoder: uses FFI to find the sortable item under the finger,
+// then produces a DragEnter message for that item's container and index.
+// Falls back to DragOver (a no-op) if no item is found under the touch point.
 fn touch_move_decoder() -> decode.Decoder(Msg(msg)) {
-  decode.success(TouchMove)
+  decode.new_primitive_decoder("TouchMoveTarget", fn(event) {
+    case decode_touch_target(event) {
+      Ok(#(container_id, index)) -> Ok(DragEnter(container_id, index))
+      Error(_) -> Ok(DragOver(-1))
+    }
+  })
 }
 
-fn touch_end_decoder() -> decode.Decoder(Msg(msg)) {
-  decode.success(TouchEnd)
-}
-
-fn touch_enter_decoder(
-  container_id: String,
-  index: Int,
-) -> decode.Decoder(Msg(msg)) {
-  decode.success(TouchEnter(container_id, index))
-}
+@external(javascript, "./ensaimada_ffi.mjs", "decodeTouchTarget")
+fn decode_touch_target(
+  event: decode.Dynamic,
+) -> Result(#(String, Int), Nil)
 
 /// Updates the drag state based on sortable messages and returns reorder information.
 ///
@@ -504,7 +483,6 @@ pub fn update(
     DragEnter(container_id, index) ->
       case drag_state {
         Dragging(source_container, source_index, _, _) -> {
-          // Check if this container accepts drops from source container
           let accepts =
             source_container == container_id
             || list.contains(config.accept_from, source_container)
@@ -522,51 +500,12 @@ pub fn update(
             False -> #(drag_state, None)
           }
         }
-        TouchDragging(source_container, source_index, _, _) -> {
-          let accepts =
-            source_container == container_id
-            || list.contains(config.accept_from, source_container)
-
-          case accepts {
-            True -> #(
-              TouchDragging(
-                source_container,
-                source_index,
-                Some(container_id),
-                Some(index),
-              ),
-              None,
-            )
-            False -> #(drag_state, None)
-          }
-        }
         NoDrag -> #(drag_state, None)
       }
     DragLeave -> #(drag_state, None)
     Drop(container_id, target_index) ->
       case drag_state {
         Dragging(source_container, source_index, _, _) -> {
-          case source_container == container_id {
-            True -> #(NoDrag, Some(SameContainer(source_index, target_index)))
-            False -> {
-              // Check if drop is allowed
-              let accepts = list.contains(config.accept_from, source_container)
-              case accepts {
-                True -> #(
-                  NoDrag,
-                  Some(CrossContainer(
-                    source_container,
-                    source_index,
-                    container_id,
-                    target_index,
-                  )),
-                )
-                False -> #(NoDrag, None)
-              }
-            }
-          }
-        }
-        TouchDragging(source_container, source_index, _, _) -> {
           case source_container == container_id {
             True -> #(NoDrag, Some(SameContainer(source_index, target_index)))
             False -> {
@@ -618,73 +557,6 @@ pub fn update(
         _ -> #(NoDrag, None)
       }
     DragOver(_) -> #(drag_state, None)
-    TouchStart(container_id, index) -> #(
-      TouchDragging(container_id, index, None, None),
-      None,
-    )
-    TouchMove ->
-      case drag_state {
-        TouchDragging(source_container, source_index, over_container, _) -> {
-          // Keep current state during move
-          #(
-            TouchDragging(source_container, source_index, over_container, None),
-            None,
-          )
-        }
-        _ -> #(drag_state, None)
-      }
-    TouchEnd ->
-      case drag_state {
-        TouchDragging(
-          source_container,
-          source_index,
-          Some(target_container),
-          Some(target_index),
-        ) -> {
-          case source_container == target_container {
-            True -> #(NoDrag, Some(SameContainer(source_index, target_index)))
-            False -> {
-              let accepts = list.contains(config.accept_from, source_container)
-              case accepts {
-                True -> #(
-                  NoDrag,
-                  Some(CrossContainer(
-                    source_container,
-                    source_index,
-                    target_container,
-                    target_index,
-                  )),
-                )
-                False -> #(NoDrag, None)
-              }
-            }
-          }
-        }
-        TouchDragging(_, _, _, _) -> #(NoDrag, None)
-        _ -> #(NoDrag, None)
-      }
-    TouchEnter(container_id, index) ->
-      case drag_state {
-        TouchDragging(source_container, source_index, _, _) -> {
-          let accepts =
-            source_container == container_id
-            || list.contains(config.accept_from, source_container)
-
-          case accepts {
-            True -> #(
-              TouchDragging(
-                source_container,
-                source_index,
-                Some(container_id),
-                Some(index),
-              ),
-              None,
-            )
-            False -> #(drag_state, None)
-          }
-        }
-        _ -> #(drag_state, None)
-      }
     UserMsg(_) -> #(drag_state, None)
   }
 }
